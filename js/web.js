@@ -34,7 +34,9 @@ const pause = (s, signal) => new Promise((ok, no) => { const t = setTimeout(ok, 
 // The free AI allows a few requests a minute. When a whole class uploads at once, wait for the next free moment.
 export async function ask(task, data, signal) {
   for (let n = 0; ; n++) {
-    try { return (await call({ do: 'ask', task, data }, signal)).answer; } catch (e) {
+    const t0 = Date.now();
+    try { return (await call({ do: 'ask', task, data, again: n > 0 }, signal)).answer; } catch (e) {
+      if (!n && (e.code === 'slow' || (e.code === 'offline' && Date.now() - t0 > 5000))) continue;                      // once more: now another model is asked first
       if (e.code !== 'rate_limited' || !e.wait || n >= 4) throw e;
       await pause(e.wait + Math.random() * 6, signal);
     }

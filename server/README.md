@@ -28,7 +28,7 @@ Never put the key in this repository or in a chat. Anyone who has it can use up 
 
 - One player can make 60 AI requests a day, and everyone together 600. To change this, add the secrets `LIMIT_PLAYER` and `LIMIT_ALL`.
 - Google's free limits are separate, can change, and start again at midnight in California (15:00 or 16:00 in Taiwan). A new course needs 1 request, plus 1 for each place the student visits.
-- To use other models, add the secret `GEMINI_MODELS`, for example `gemini-3.8-flash,gemini-3.5-flash-lite`.
+- To use other models, add the secret `GEMINI_MODELS`, for example `gemini-3.5-flash-lite,gemini-3.8-flash`. They are asked in this order: the next one joins when the one before it is slow or busy.
 - Supabase pauses a free project after about a week without use. Open the project in Supabase and choose "Resume project" a day before you present.
 
 ## Remove something that was shared

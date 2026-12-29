@@ -39,7 +39,7 @@ Deno.serve(async (req) => {
     if (b.do === 'ask' && Object.hasOwn(TASK, b.task)) {
       const task = b.task as keyof typeof TASK, prompt = (PROMPTS[task] as (d: unknown) => string)(TASK[task](b.data || {}));
       await count('kw_count', { p_owner: me, p_mine: MINE, p_all: ALL });
-      return reply({ answer: await ask(task, prompt) });
+      return reply(await ask(task, prompt, b.again === true));
     }
     throw new Bad();
   } catch (e) {

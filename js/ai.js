@@ -40,6 +40,7 @@ async function plan(sections, signal) {
     title: both(r?.course), kind: r.kind === 'test' ? 'test' : 'notes',
     regions: list(r?.regions, 1, 6).map((g) => {
       const secs = [...new Set((Array.isArray(g.sections) ? g.sections : []).map(Number))].filter((n) => ids.has(n)).slice(0, 12);
+      if (!secs.length && ids.size < 3) secs.push(...ids);           // a short text: every topic comes from all of it
       if (!secs.length) throw new BadAnswer();
       return { title: both(g.title), summary: both(g.summary), belief: both(g.belief), boss: both(g.boss), sections: secs, built: null };
     }),

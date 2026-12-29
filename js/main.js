@@ -11,7 +11,8 @@ import { sampleWorld, SAMPLE_SECTIONS } from './sample.js';
 
 const root = document.getElementById('app'), D = store.data;
 let S = { view: 'home', w: '', r: null, study: null, b: null, sheet: null, form: { answer: '', hint: '', paste: '' }, pasteOpen: false, note: null, here: -1, simple: null, verdict: null, looks: 0, gain: 0 };
-let job = null;                       // the running question to Claude, with its Stop control
+const builds = [];                    // courses being made: they go on while the player does something else
+let job = null;                       // the running question to the AI, with its Stop control
 const building = {}, translating = {}, failed = new Set(); // region work in progress, so nothing is asked twice
 
 // ---------- language ----------
@@ -98,32 +99,67 @@ function untranslated() {
   return `<div class="wrap"><p class="note" role="status">${busy ? T('Translating this into English…', '正在翻譯成中文…') : `${T('This part is not in English yet.', '這個部分還沒有中文。')} ${ai.ready() ? `<button type="button" class="link" data-act="retranslate">${T('Translate it now', '現在翻譯')}</button>` : ''}`}</p></div>`;
 }
 
-async function create(readFiles, names) {
-  const ctl = new AbortController();
-  job = { ctl }; S.view = 'making'; S.note = null; S.step = { at: 0, name: names[0] || '' }; render();
+// A course is built in steps: read the files, wait for a turn, find the topics, prepare the first lessons.
+// at: 'read', 'wait', 'plan', then 'ready' or 'failed'. Files are read at once, but the AI plans one course at a time.
+const MOST = 3, busy = (b) => ['read', 'wait', 'plan'].includes(b.at);
+const current = () => builds.find((b) => b.id === S.build);
+let late = false;                      // a redraw that waits until the player has finished typing
+const show = () => { if (typing()) late = true; else render(); };
+function drop(b) { b.ctl.abort(); const i = builds.indexOf(b); if (i >= 0) builds.splice(i, 1); }
+function create(read, names) {
+  if (builds.filter(busy).length >= MOST) { S.note = () => T(`${MOST} courses are already being built. Add this one when the first is ready.`, `已經有 ${MOST} 門課程正在建立，請等其中一門完成後再加入。`); render(); return; }
+  const b = { id: 'b' + Date.now().toString(36), names, name: names[0] || '', read, at: 'read', ctl: new AbortController(), marks: {}, k: 0 };
+  builds.push(b); S.build = b.id; go('making'); reading(b);
+}
+function fail(b, e) {
+  if (e?.code === 'cancelled' || b.ctl.signal.aborted) return;
+  const file = e instanceof files.FileProblem;
+  if (!file && !e?.code) console.error(e);
+  b.at = 'failed'; b.again = !!b.secs; b.why = () => (file ? `${e.fileName || T('This file', '這個檔案')} ${PROBLEM[e.code]()}` : trouble(e));
+  if (file && S.view === 'making' && S.build === b.id) { S.note = b.why; drop(b); go('home', { keep: true }); return; }   // another file has to be chosen
+  show();
+}
+async function reading(b) {
   try {
-    const secs = await readFiles();
-    if (ctl.signal.aborted) return;
+    const secs = await b.read(b);
+    if (b.ctl.signal.aborted) return;
     const kept = files.fit(secs, 190000);
-    S.step = { at: 1, count: secs.length, kind: secs[0].kind }; render();
-    const plan = await ai.outline(kept.sections, ctl.signal);
-    const w = { id: 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...plan, files: names, cut: kept.cut, created: Date.now() };
-    store.addWorld(w, kept.sections);
-    S.step = { ...S.step, at: 2, w: w.id }; S.w = w.id; render();
-    try { await build(w, 0, ctl.signal); } catch (e) { if (e.code === 'cancelled') { go('map'); return; } S.note = () => trouble(e); }
-    if (S.view === 'making') go('map', { keep: true });
-  } catch (e) {
-    if (e?.code === 'cancelled' || ctl.signal.aborted) return;
-    S.view = 'home';
-    S.note = () => (e instanceof files.FileProblem ? `${e.fileName || T('This file', '這個檔案')} ${PROBLEM[e.code]()}` : trouble(e));
-    if (!(e instanceof files.FileProblem) && !e.code) console.error(e);
-    render();
-  } finally { if (job?.ctl === ctl) job = null; }
+    Object.assign(b, { count: secs.length, kind: secs[0].kind, secs: kept.sections, cut: kept.cut, at: 'wait' });
+    planning(); show();
+  } catch (e) { fail(b, e); }
+}
+async function planning() {
+  if (builds.some((b) => b.at === 'plan')) return;
+  const b = builds.find((x) => x.at === 'wait'); if (!b) return;
+  b.at = 'plan';
+  try {
+    const plan = await ai.outline(b.secs, b.ctl.signal);
+    if (b.ctl.signal.aborted) return;
+    const w = { id: 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...plan, files: b.names, cut: b.cut, marks: b.marks, created: Date.now() };
+    store.addWorld(w, b.secs); b.w = w.id; b.at = 'ready';
+    build(w, 0).catch(() => {});                                // the first lessons; if this fails, the place asks again when it is opened
+    if (S.view === 'making' && S.build === b.id && !b.k) A.enter(b.id); else show();
+  } catch (e) { fail(b, e); } finally { planning(); }
 }
 const upload = (list) => {
   const fs = [...list].slice(0, 5);
-  if (fs.length) create(() => files.read(fs, (n) => { S.step.name = n; render(); }), fs.map((f) => f.name));
+  if (fs.length) create((b) => files.read(fs, (n) => { b.name = n; show(); }), fs.map((f) => f.name));
 };
+const pasted = () => T('Pasted text', '貼上的文字');
+const shown = (f) => (/^(Pasted text|貼上的文字)$/.test(f) ? pasted() : f);
+const title = (b) => (b.w && D.worlds[b.w] ? t(D.worlds[b.w].title) : shown(b.names[0] || '') + (b.names.length > 1 ? ` +${b.names.length - 1}` : ''));
+
+// ---------- warming up ----------
+// While the AI works, the student looks at the material itself and says what is new. The guides use these marks later.
+function warmCards() {
+  if (S.view === 'making') { const b = current(); return b?.secs && { secs: b.secs, marks: b.marks, at: b, w: D.worlds[b.w] }; }
+  const w = world(), g = region(); return w && g && { secs: sections(w).filter((x) => g.sections.includes(x.id)), marks: (w.marks ||= {}), at: S.warm, w };
+}
+function mark(known) {
+  const c = warmCards(), x = c && cards(c.secs)[c.at.k]; if (!x) return;
+  c.marks[x.id] = known; c.at.k += 1; if (c.w) store.saveWorld(c.w); render();
+}
+const cards = (secs) => { const good = secs.filter((x) => x.text.length > 40); return good.length ? good : secs; };   // title pages have nothing to think about
 
 // ---------- moving around ----------
 function go(view, o = {}) {
@@ -141,9 +177,10 @@ async function visit(r) {
   S.r = r; S.study = null;
   const g = w.regions[r];
   if (!g.built || (missing(w, r) && ai.ready())) {
-    const ctl = new AbortController(); job = { ctl }; go('preparing');
+    const ctl = new AbortController(), mine = (S.warm = { k: 0 }); job = { ctl }; go('preparing');
     try { await build(w, r, ctl.signal); if (missing(w, r)) await Promise.race([translate(w, r), new Promise((_, no) => ctl.signal.addEventListener('abort', () => no({ code: 'cancelled' })))]); } catch (e) { if (S.view !== 'preparing') return; go('map'); if (e.code !== 'cancelled') { S.note = () => trouble(e); render(); } return; } finally { job = null; }
-    if (S.view !== 'preparing' || S.r !== r) return;
+    if (S.view !== 'preparing' || S.r !== r || S.warm !== mine) return;
+    if (mine.k) { mine.ready = true; if (!failed.has(w.id + ':' + r)) translate(w, r); render(); return; }   // do not pull the student away from a slide
   }
   if (!failed.has(w.id + ':' + r)) translate(w, r);
   go('gate');
@@ -217,6 +254,12 @@ function header() {
   <claude-comment></claude-comment><claude-share></claude-share></nav></header>`;
 }
 
+// One line for each course that is being built, on every screen except its own.
+function buildBar() {
+  const list = builds.filter((b) => !(S.view === 'making' && S.build === b.id));
+  return list.length ? `<div class="builds" role="status">${list.map((b) => `<div class="${b.at}"><span><b>${esc(title(b))}</b> ${b.at === 'ready' ? T('is ready to explore.', '可以開始探索了。') : b.at === 'failed' ? esc(b.why()) : b.at === 'wait' && builds.some((x) => x.at === 'plan') ? T('is next in line.', '正在排隊。') : T('is being built.', '正在建立中。')}</span>${b.at === 'ready' ? btn('enter', T('Enter', '進入'), { cls: 'second', i: b.id }) : b.at === 'failed' ? `${b.again ? btn('retry', T('Try again', '再試一次'), { cls: 'second', i: b.id }) : ''}${btn('drop', T('Dismiss', '關閉'), { cls: 'quiet', i: b.id })}` : btn('watch', T('Warm up', '先暖身'), { cls: 'second', i: b.id })}</div>`).join('')}</div>` : '';
+}
+
 const CREDIT = '<a class="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>';
 const V = {};
 V.home = () => {
@@ -233,7 +276,7 @@ V.home = () => {
     <div class="try"><h2>${T('No file ready?', '還沒準備檔案？')}</h2><p>${T('Play a short course on Git and GitHub. It has three places and a final challenge.', '先玩一門 Git 與 GitHub 的短課程，共有三個地點和一個最終挑戰。')}</p>${btn('sample', T('Play the sample course', '試玩範例課程'), { cls: 'second' })}</div></section>
   ${list.length ? `<section class="wrap"><h2>${T('Your worlds', '你的世界')}</h2><div class="worlds">${list.map((w) => {
     const n = w.regions.filter((g) => R.progress(g).won).length, sh = isShared(w), sg = S.sharing?.id === w.id;
-    return `<article><h3>${h(w.title)}</h3><p class="small">${esc(w.sample ? T('Sample course', '範例課程') : w.origin ? T('From a classmate', '來自同學') : (w.files || []).map((f) => (/^(Pasted text|貼上的文字)$/.test(f) ? T('Pasted text', '貼上的文字') : f)).join(', '))}</p>
+    return `<article><h3>${h(w.title)}</h3><p class="small">${esc(w.sample ? T('Sample course', '範例課程') : w.origin ? T('From a classmate', '來自同學') : (w.files || []).map(shown).join(', '))}</p>
       <div class="bar"><i style="width:${Math.round(R.share(w) * 100)}%"></i></div><p class="small">${T(`${n} of ${w.regions.length} places cleared`, `已完成 ${n} / ${w.regions.length} 個地點`)}</p>
       <div class="row">${btn('open', n ? T('Continue', '繼續') : T('Enter', '進入'), { i: w.id })}
       ${!w.sample && !w.origin && store.online() ? (sg ? `<span class="small">${T(`Preparing place ${S.sharing.r + 1} of ${S.sharing.n}…`, `正在準備第 ${S.sharing.r + 1} / ${S.sharing.n} 個地點…`)}</span>` : btn('share', sh ? T('Stop sharing', '停止分享') : T('Share with classmates', '分享給同學'), { cls: 'quiet', i: w.id, off: !!S.sharing })) : ''}
@@ -243,13 +286,27 @@ V.home = () => {
 };
 
 const waiting = (title, lines, stop = true) => `<section class="wait">${backdrop(S.here >= 0 && S.view !== 'making' ? PLACES[S.here].campus : 0, 'mist')}<div class="card" role="status"><h1>${esc(title)}</h1>${lines}${stop ? btn('stop', T('Stop', '停止'), { cls: 'quiet' }) : ''}</div></section>`;
+// The student's own slides, one at a time.
+function warm() {
+  const c = warmCards(); if (!c || !c.secs.length) return '';
+  const all = cards(c.secs), k = c.at.k, x = all[k], fresh = all.filter((s) => c.marks[s.id] === false).length;
+  return `<section class="warm"><h2>${T('Warm up while you wait', '等待時先暖身')}</h2>${x ? `<p>${T('Read this part of your file. Could you explain it to a friend?', '讀讀你檔案裡的這一段。你能解釋給朋友聽嗎？')}</p>
+    <article><p class="small">${esc(label(x))} · ${esc(shown(x.file))}<span>${k + 1} / ${all.length}</span></p><pre tabindex="0" aria-label="${esc(label(x))}">${esc(x.text)}</pre></article>
+    <div class="row">${btn('know', T('Yes, I know this', '可以，我懂'), { cls: 'second', id: 'know' })}${btn('new', T('Not yet, it is new', '還不行，是新的'), { cls: 'second', id: 'new' })}</div>`
+    : `<p>${fresh ? T(`You marked ${fresh} of ${all.length} parts as new. The guides will point them out.`, `你把 ${all.length} 段中的 ${fresh} 段標為新內容，嚮導會特別提醒你。`) : T('You know all of it already. The monsters will check that.', '你全部都懂了，等怪物來考驗你吧。')}</p>${btn('rewarm', T('Look at them again', '再看一次'), { cls: 'quiet' })}`}</section>`;
+}
 V.making = () => {
-  const s = S.step, w = D.worlds[s.w], unit = { slide: T('slides', '張投影片'), page: T('pages', '頁'), part: T('parts', '段') }[s.kind];
-  const row = (i, a) => `<li class="${s.at > i ? 'done' : s.at === i ? 'now' : ''}">${esc(a)}</li>`;
-  return waiting(T('Building your world', '正在建立你的世界'), `<ol class="steps">${row(0, s.at ? T(`Read ${s.count || ''} ${unit || ''}`, `已讀取 ${s.count || ''} ${unit || ''}`) : T(`Reading ${s.name}`, `正在讀取 ${s.name}`))}${row(1, T('Finding the topics and common misunderstandings', '找出主題與常見誤解'))}${row(2, T('Preparing the first lessons', '準備第一批課程'))}</ol>
-  ${w ? `<ul class="found">${w.regions.map((g, r) => `<li><b>${h(g.title)}</b> ${esc(placeName(placeOf(w, r)))}</li>`).join('')}</ul>` : `<p class="small">${T('This can take a couple of minutes. Keep the page open.', '可能需要幾分鐘，請不要關閉頁面。')}</p>`}`);
+  const b = current(), w = b && D.worlds[b.w]; if (!b) { S.view = 'home'; return V.home(); }
+  const unit = { slide: T('slides', '張投影片'), page: T('pages', '頁'), part: T('parts', '段') }[b.kind], at = { read: 0, wait: 1, plan: 1, failed: b.secs ? 1 : 0, ready: 2 }[b.at];
+  const row = (i, a) => `<li class="${at > i ? 'done' : at === i && b.at !== 'failed' ? 'now' : ''}">${esc(a)}</li>`;
+  const top = b.at === 'ready' ? T('Your world is ready', '你的世界準備好了') : b.at === 'failed' ? T('This did not work yet', '這次沒有成功') : T('Building your world', '正在建立你的世界');
+  return `<section class="wait making">${backdrop(0, 'mist')}<div class="card"><h1>${top}</h1><p class="small">${esc(b.names.map(shown).join(', '))}</p>
+    <div role="status"><ol class="steps">${row(0, at ? T(`Read ${b.count} ${unit}`, `已讀取 ${b.count} ${unit}`) : T(`Reading ${shown(b.name)}`, `正在讀取 ${shown(b.name)}`))}${row(1, b.at === 'wait' ? T('Waiting for the course before this one', '等待前一門課程完成') : T('Finding the topics and common misunderstandings', '找出主題與常見誤解'))}</ol>
+    ${b.at === 'failed' ? `<p class="note">${esc(b.why())}</p>` : ''}${w ? `<ul class="found">${w.regions.map((g, r) => `<li><b>${h(g.title)}</b> ${esc(placeName(placeOf(w, r)))}</li>`).join('')}</ul>` : ''}</div>
+    ${b.at === 'ready' ? btn('enter', T('Enter your world', '進入你的世界'), { i: b.id, id: 'go' }) : b.at === 'failed' ? `<div class="row">${b.again ? btn('retry', T('Try again', '再試一次'), { i: b.id }) : ''}${btn('home', T('Back to the start', '回到首頁'), { cls: 'quiet' })}</div><p class="small">${T('Your text is still here, so you do not need to upload it again.', '你的內容還在，不需要重新上傳。')}</p>`
+      : `<p class="small">${T('This can take up to two minutes. You can warm up here, or play another course meanwhile. Keep this tab open.', '最多可能需要兩分鐘。你可以在這裡先暖身，或先玩其他課程，但請不要關閉這個分頁。')}</p><div class="row">${btn('home', T('Do something else', '先做別的事'), { cls: 'second' })}${btn('stop', T('Stop', '停止'), { cls: 'quiet' })}</div>`}</div>${warm()}</section>`;
 };
-V.preparing = () => waiting(T(`${guideName(S.here)} is preparing your lessons`, `${guideName(S.here)}正在準備課程`), `<p>${h(region().title)}</p><p class="small">${T('This can take a minute.', '可能需要一分鐘。')}</p>`);
+V.preparing = () => `<section class="wait making">${backdrop(PLACES[S.here].campus, 'mist')}<div class="card"><h1>${S.warm?.ready ? T('Your lessons are ready', '課程準備好了') : T(`${esc(guideName(S.here))} is preparing your lessons`, `${esc(guideName(S.here))}正在準備課程`)}</h1><p>${h(region().title)}</p>${S.warm?.ready ? btn('gate', T('Start the lessons', '開始上課'), { id: 'go' }) : `<p class="small" role="status">${T('This can take up to a minute.', '最多可能需要一分鐘左右。')}</p>${btn('stop', T('Back to the map', '回到地圖'), { cls: 'quiet' })}`}</div>${warm()}</section>`;
 V.rearming = () => waiting(T('The monster is writing new questions', '怪物正在出新題目'), `<p>${T('They focus on what you missed last time.', '這次會針對你上次答錯的地方。')}</p>`);
 
 const SAY = { locked: ['In the fog', '還在霧中'], open: ['Ready to learn', '可以學習'], ready: ['Monster waiting', '怪物等著你'], won: ['Cleared', '已完成'], due: ['Fading, time to review', '正在褪色，該複習了'] };
@@ -277,10 +334,10 @@ V.map = () => {
 V.gate = () => {
   const w = world(), i = S.here;
   if (S.r === 'final') return `<section class="room dark"><div class="wrap duo"><div>${monster(6)}</div><div><h1>${T('The final challenge', '最終挑戰')}</h1><p class="lead">${T('Questions from every place, starting with the ones you missed before.', '題目來自所有地點，從你以前答錯的開始。')}</p><p>${T(`Hit it ${R.FINALE.hits} times. You can miss ${R.FINALE.focus - 1} times.`, `命中 ${R.FINALE.hits} 次就獲勝，最多可以答錯 ${R.FINALE.focus - 1} 次。`)}</p><div class="row">${btn('fight', T('Start', '開始'))}${back()}</div></div></div></section>`;
-  const g = region(), p = R.progress(g), left = R.toLearn(g), st = R.status(w, S.r, now());
+  const g = region(), p = R.progress(g), left = R.toLearn(g), st = R.status(w, S.r, now()), fresh = g.sections.filter((n) => w.marks?.[n] === false).length;
   const all = g.built.lessons.map((l, k) => `<li>${dots(p.know[k])}<b>${h(l.idea)}</b></li>`).join('');
   return `<section class="room">${untranslated()}<div class="wrap duo"><div>${say(i, st === 'due' ? `<p>${T('Good to see you again. Let us check what stayed in your memory.', '很高興再見到你。來看看你還記得多少。')}</p>` : p.won ? `<p>${T('You already cleared this place. You can study it again any time.', '你已經完成這裡，隨時可以再複習。')}</p>` : left.length === 3 ? `<p>${h(g.summary)}</p><p>${T('We will take three small ideas, one at a time.', '我們會分成三個小觀念，一個一個來。')}</p>` : left.length ? `<p>${T('Some ideas are still shaky. Let us go through them once more.', '有些觀念還不穩，我們再看一次。')}</p>` : `<p>${T('You know all three ideas. Now face the monster.', '三個觀念你都會了，現在去面對怪物吧。')}</p>`)}
-    <h1>${h(g.title)}</h1><ul class="ideas">${all}</ul></div>
+    <h1>${h(g.title)}</h1><ul class="ideas">${all}</ul>${fresh && !p.won ? `<p class="small">${T(`While warming up, you marked ${fresh} of the parts behind these lessons as new. Take your time here.`, `暖身時，你把這些課程所依據的 ${fresh} 段內容標為新內容，在這裡可以慢慢來。`)}</p>` : ''}</div>
     <aside class="foe">${monster(S.r)}<h2>${h(g.boss)}</h2><blockquote>${h(g.belief)}</blockquote></aside></div>
     <div class="wrap row">${st === 'due' ? btn('review', T('Start the review', '開始複習')) : left.length ? btn('study', T('Start learning', '開始學習')) : p.won ? btn('study', T('Study again', '再學一次')) : btn('fight', T('Face the monster', '挑戰怪物'))}${left.length && !p.won ? `<span class="small">${T('The monster can be challenged once you know all three ideas.', '學會三個觀念後就能挑戰怪物。')}</span>` : ''}${back()}</div></section>`;
 };
@@ -368,7 +425,7 @@ function render(moved) {
   const box = document.getElementById('mapbox'), left = box?.scrollLeft, dlg = document.querySelector('dialog'), top = dlg?.scrollTop, focus = document.activeElement?.id;
   document.documentElement.lang = lang() === 'zh' ? 'zh-Hant' : 'en';
   if (!['home', 'making'].includes(S.view) && !world()) S.view = 'home';
-  root.innerHTML = `${header()}<main class="v-${S.view}">${V[S.view]()}</main>${S.sheet ? `<dialog aria-label="${esc(T('Details', '詳細內容'))}">${btn('close', T('Close', '關閉'), { cls: 'quiet x' })}${X[S.sheet.name]()}</dialog>` : ''}`;
+  root.innerHTML = `${header()}${buildBar()}<main class="v-${S.view}">${V[S.view]()}</main>${S.sheet ? `<dialog aria-label="${esc(T('Details', '詳細內容'))}">${btn('close', T('Close', '關閉'), { cls: 'quiet x' })}${X[S.sheet.name]()}</dialog>` : ''}`;
   const d = root.querySelector('dialog');
   if (d) { d.showModal(); d.scrollTop = top || 0; d.addEventListener('cancel', (e) => { e.preventDefault(); S.sheet = null; render(); }); }
   const map = document.getElementById('mapbox');
@@ -396,14 +453,19 @@ const A = {
   },
   retranslate: () => { const w = world(); inView(w).forEach((r) => translate(w, r)); render(); },
   paste: () => { S.pasteOpen = !S.pasteOpen; render(); document.getElementById('paste')?.focus(); },
-  usepaste: () => { const x = S.form.paste.trim(); if (x.length < 120) { S.note = () => T('Paste a little more text, at least a few sentences.', '請多貼一些文字，至少幾句話。'); render(); return; } const secs = files.fromText(x).map((s, i) => ({ ...s, id: i + 1, file: T('Pasted text', '貼上的文字') })); if (needAi()) create(async () => secs, [T('Pasted text', '貼上的文字')]); },
+  usepaste: () => { const x = S.form.paste.trim(); if (x.length < 120) { S.note = () => T('Paste a little more text, at least a few sentences.', '請多貼一些文字，至少幾句話。'); render(); return; } const secs = files.fromText(x).map((s, i) => ({ ...s, id: i + 1, file: pasted() })); if (needAi()) { S.form.paste = ''; S.pasteOpen = false; create(async () => secs, [pasted()]); } },
   sample: () => { if (!D.worlds['sample-git']) { delete D.me.gone['sample-git']; D.worlds['sample-git'] = sampleWorld(); store.saveWorld(D.worlds['sample-git']); } S.here = -1; go('map', { w: 'sample-git', r: null }); },
   open: (i) => { S.here = -1; go('map', { w: i, r: null }); },
   copy: async (i) => { const o = sharedList()[i], id = 'c-' + o.w.id; if (!D.worlds[id]) { let full; try { full = await store.whole(o.by, o.w); } catch (e) { S.note = () => trouble(e); render(); return; } delete D.me.gone[id]; D.worlds[id] = { ...JSON.parse(JSON.stringify(full)), id, origin: o.w.id, files: [], created: Date.now() }; store.saveWorld(D.worlds[id]); } S.here = -1; go('map', { w: id, r: null }); },
   share: (i) => shareWorld(D.worlds[i]),
   sure: (i) => { S.sure = i; render(); }, keep: () => { S.sure = null; render(); },
   delete: (i) => { const s = D.shared[store.myId()]?.worlds; if (s?.some((x) => x.id === i)) store.setShared('shared', { name: D.me.player, worlds: s.filter((x) => x.id !== i) }); store.removeWorld(i); S.sure = null; render(); },
-  stop: () => { job?.ctl.abort(); job = null; go(S.view === 'making' && !S.step.w ? 'home' : 'map'); },
+  stop: () => { if (S.view === 'making') { const b = current(); if (b) drop(b); planning(); go('home'); return; } job?.ctl.abort(); job = null; go('map'); },
+  watch: (i) => { S.build = i; go('making'); }, know: () => mark(true), new: () => mark(false),
+  rewarm: () => { warmCards().at.k = 0; render(); },
+  enter: (i) => { const b = builds.find((x) => x.id === i); if (!b) return; drop(b); S.here = -1; go('map', { w: b.w, r: null }); },
+  retry: (i) => { const b = builds.find((x) => x.id === i); if (!b) return; b.at = 'wait'; planning(); render(); },
+  drop: (i) => { const b = builds.find((x) => x.id === i); if (b) drop(b); render(); },
   place: (i) => { const w = world(), stops = [...w.regions.map((_, r) => r), 'final'], r = stops.find((x) => placeOf(w, x) === +i); if (r !== undefined) visit(r); },
   visit: (i) => visit(i === 'final' ? 'final' : +i),
   study: () => study(), restudy: () => { study(R.toLearn(region())); }, fight: () => fight(), ask: () => ask(),
@@ -471,6 +533,9 @@ root.addEventListener('change', (e) => {
   if (e.target.dataset.set || e.target.dataset.name) store.saveMe();
 });
 for (const ev of ['dragover', 'dragleave', 'drop']) addEventListener(ev, (e) => { if (S.view !== 'home') return; e.preventDefault(); document.getElementById('drop')?.classList.toggle('over', ev === 'dragover'); if (ev === 'drop' && e.dataTransfer?.files.length && needAi()) upload(e.dataTransfer.files); });
+
+root.addEventListener('focusout', () => { if (late) setTimeout(() => { if (late && !typing()) { late = false; render(); } }, 600); });
+if (onSite()) addEventListener('beforeunload', (e) => { if (builds.some(busy)) e.preventDefault(); });
 
 function start(saved) {
   store.loadLocal();
