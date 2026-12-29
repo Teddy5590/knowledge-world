@@ -6,6 +6,7 @@ import * as files from './files.js';
 import * as ai from './ai.js';
 import * as store from './store.js';
 import { onSite } from './web.js';
+import * as pace from './progress.js';
 import * as R from './rules.js';
 import { sampleWorld, SAMPLE_SECTIONS } from './sample.js';
 
@@ -73,9 +74,10 @@ const sections = (w) => (w.sample ? SAMPLE_SECTIONS : D.sections[w.id] || []);
 function build(w, r, signal) {
   const key = w.id + ':' + r, g = w.regions[r];
   if (g.built) return Promise.resolve(g.built);
+  pace.begin(key, 'region');
   return (building[key] ||= ai.region(w, g, sections(w), lang(), signal).then((b) => {
-    g.built = b; store.saveWorld(w); translate(w, r); return b;
-  }).finally(() => { delete building[key]; }));
+    pace.end(key, true); g.built = b; store.saveWorld(w); translate(w, r); return b;
+  }).finally(() => { pace.end(key); delete building[key]; }));
 }
 // The second language is written quietly after the first, so switching is usually instant. The language on screen comes first.
 function translate(w, r) {
@@ -131,19 +133,20 @@ async function reading(b) {
 async function planning() {
   if (builds.some((b) => b.at === 'plan')) return;
   const b = builds.find((x) => x.at === 'wait'); if (!b) return;
-  b.at = 'plan';
+  b.at = 'plan'; pace.begin(b.id, 'plan');
   try {
     const plan = await ai.outline(b.secs, b.ctl.signal);
     if (b.ctl.signal.aborted) return;
     const w = { id: 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...plan, files: b.names, cut: b.cut, marks: b.marks, created: Date.now() };
-    store.addWorld(w, b.secs); b.w = w.id; b.at = 'ready';
+    store.addWorld(w, b.secs); b.w = w.id; b.at = 'ready'; pace.end(b.id, true);
     build(w, 0).catch(() => {});                                // the first lessons; if this fails, the place asks again when it is opened
-    if (S.view === 'making' && S.build === b.id && !b.k) A.enter(b.id); else show();
-  } catch (e) { fail(b, e); } finally { planning(); }
+    const stays = () => S.view === 'making' && S.build === b.id && !b.k && builds.includes(b);
+    if (stays()) pace.full(b.id, render).then(() => { if (stays()) A.enter(b.id); }); else show();
+  } catch (e) { fail(b, e); } finally { pace.end(b.id); planning(); }
 }
 const upload = (list) => {
   const fs = [...list].slice(0, 5);
-  if (fs.length) create((b) => files.read(fs, (n) => { b.name = n; show(); }), fs.map((f) => f.name));
+  if (fs.length) create((b) => files.read(fs, (n) => { b.name = n; b.part = fs.findIndex((f) => f.name === n) / fs.length; show(); }), fs.map((f) => f.name));
 };
 const pasted = () => T('Pasted text', '貼上的文字');
 const shown = (f) => (/^(Pasted text|貼上的文字)$/.test(f) ? pasted() : f);
@@ -180,6 +183,7 @@ async function visit(r) {
     const ctl = new AbortController(), mine = (S.warm = { k: 0 }); job = { ctl }; go('preparing');
     try { await build(w, r, ctl.signal); if (missing(w, r)) await Promise.race([translate(w, r), new Promise((_, no) => ctl.signal.addEventListener('abort', () => no({ code: 'cancelled' })))]); } catch (e) { if (S.view !== 'preparing') return; go('map'); if (e.code !== 'cancelled') { S.note = () => trouble(e); render(); } return; } finally { job = null; }
     if (S.view !== 'preparing' || S.r !== r || S.warm !== mine) return;
+    if (!mine.k) { await pace.full(w.id + ':' + r, render); if (S.view !== 'preparing' || S.r !== r || S.warm !== mine) return; }
     if (mine.k) { mine.ready = true; if (!failed.has(w.id + ':' + r)) translate(w, r); render(); return; }   // do not pull the student away from a slide
   }
   if (!failed.has(w.id + ':' + r)) translate(w, r);
@@ -200,10 +204,10 @@ async function fight() {
   const g = w.regions[r], p = R.progress(g);
   // After a lost battle the monster comes back with new questions about what was missed.
   if (p.tries && !p.won && ai.ready() && sections(w).length && p.asked !== p.tries) {
-    const ctl = new AbortController(); job = { ctl }; go('rearming');
+    const ctl = new AbortController(); job = { ctl }; pace.begin('fresh', 'fresh'); go('rearming');
     const ideas = p.weak?.length ? p.weak : [0, 1, 2];
-    try { p.fresh = await ai.fresh(g, ideas, sections(w), lang(), ctl.signal); p.asked = p.tries; store.saveWorld(w); translate(w, r); } catch { /* the first questions still work */ }
-    job = null;
+    try { p.fresh = await ai.fresh(g, ideas, sections(w), lang(), ctl.signal); p.asked = p.tries; pace.end('fresh', true); store.saveWorld(w); translate(w, r); if (S.view === 'rearming') await pace.full('fresh', render); } catch { /* the first questions still work */ }
+    job = null; pace.end('fresh');
     if (S.view !== 'rearming' || S.r !== r) return;
   }
   S.b = R.startBattle(w, r); go('battle');
@@ -254,10 +258,24 @@ function header() {
   <claude-comment></claude-comment><claude-share></claude-share></nav></header>`;
 }
 
+// How far something is, in percent. id: a course being built, a place ('world:number') or 'fresh'.
+function percent(id) {
+  if (pace.isDone(id)) return 100;
+  const b = builds.find((x) => x.id === id);
+  if (b) return b.at === 'ready' ? 100 : b.at === 'read' ? 2 + Math.round(8 * (b.part || 0)) : 10 + Math.floor(89 * pace.part(id));
+  return S.warm?.ready ? 100 : region()?.built && id !== 'fresh' ? 96 : 1 + Math.floor(98 * pace.part(id));
+}
+const meter = (id, name) => { const n = percent(id); return `<div class="meter"><p><span>${n === 100 ? T('Ready', '準備完成') : esc(name)}</span><b data-pct="${id}">${n}%</b></p><div class="track" role="progressbar" aria-label="${esc(name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${n}" data-meter="${id}"><i style="width:${n}%"></i></div></div>`; };
+// Moves the bars without drawing the whole screen again.
+setInterval(() => {
+  for (const e of root.querySelectorAll('[data-meter]')) { const n = Math.max(percent(e.dataset.meter), +e.getAttribute('aria-valuenow')); e.setAttribute('aria-valuenow', n); e.firstChild.style.width = n + '%'; }
+  for (const e of root.querySelectorAll('[data-pct]')) e.textContent = Math.max(percent(e.dataset.pct), parseInt(e.textContent)) + '%';
+}, 500);
+
 // One line for each course that is being built, on every screen except its own.
 function buildBar() {
   const list = builds.filter((b) => !(S.view === 'making' && S.build === b.id));
-  return list.length ? `<div class="builds" role="status">${list.map((b) => `<div class="${b.at}"><span><b>${esc(title(b))}</b> ${b.at === 'ready' ? T('is ready to explore.', '可以開始探索了。') : b.at === 'failed' ? esc(b.why()) : b.at === 'wait' && builds.some((x) => x.at === 'plan') ? T('is next in line.', '正在排隊。') : T('is being built.', '正在建立中。')}</span>${b.at === 'ready' ? btn('enter', T('Enter', '進入'), { cls: 'second', i: b.id }) : b.at === 'failed' ? `${b.again ? btn('retry', T('Try again', '再試一次'), { cls: 'second', i: b.id }) : ''}${btn('drop', T('Dismiss', '關閉'), { cls: 'quiet', i: b.id })}` : btn('watch', T('Warm up', '先暖身'), { cls: 'second', i: b.id })}</div>`).join('')}</div>` : '';
+  return list.length ? `<div class="builds" role="status">${list.map((b) => `<div class="is-${b.at}"><span><b>${esc(title(b))}</b> ${b.at === 'ready' ? T('is ready to explore.', '可以開始探索了。') : b.at === 'failed' ? esc(b.why()) : b.at === 'wait' && builds.some((x) => x.at === 'plan') ? T('is next in line.', '正在排隊。') : T('is being built.', '正在建立中。')}</span>${busy(b) ? `<b class="pct" data-pct="${b.id}">${percent(b.id)}%</b>` : ''}${b.at === 'ready' ? btn('enter', T('Enter', '進入'), { cls: 'second', i: b.id }) : b.at === 'failed' ? `${b.again ? btn('retry', T('Try again', '再試一次'), { cls: 'second', i: b.id }) : ''}${btn('drop', T('Dismiss', '關閉'), { cls: 'quiet', i: b.id })}` : btn('watch', T('Warm up', '先暖身'), { cls: 'second', i: b.id })}${busy(b) ? `<div class="track" aria-hidden="true" data-meter="${b.id}" aria-valuenow="${percent(b.id)}"><i style="width:${percent(b.id)}%"></i></div>` : ''}</div>`).join('')}</div>` : '';
 }
 
 const CREDIT = '<a class="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>';
@@ -300,14 +318,14 @@ V.making = () => {
   const unit = { slide: T('slides', '張投影片'), page: T('pages', '頁'), part: T('parts', '段') }[b.kind], at = { read: 0, wait: 1, plan: 1, failed: b.secs ? 1 : 0, ready: 2 }[b.at];
   const row = (i, a) => `<li class="${at > i ? 'done' : at === i && b.at !== 'failed' ? 'now' : ''}">${esc(a)}</li>`;
   const top = b.at === 'ready' ? T('Your world is ready', '你的世界準備好了') : b.at === 'failed' ? T('This did not work yet', '這次沒有成功') : T('Building your world', '正在建立你的世界');
-  return `<section class="wait making">${backdrop(0, 'mist')}<div class="card"><h1>${top}</h1><p class="small">${esc(b.names.map(shown).join(', '))}</p>
+  return `<section class="wait making">${backdrop(0, 'mist')}<div class="card"><h1>${top}</h1><p class="small">${esc(b.names.map(shown).join(', '))}</p>${b.at === 'failed' ? '' : meter(b.id, T('Preparing your course', '正在準備課程'))}
     <div role="status"><ol class="steps">${row(0, at ? T(`Read ${b.count} ${unit}`, `已讀取 ${b.count} ${unit}`) : T(`Reading ${shown(b.name)}`, `正在讀取 ${shown(b.name)}`))}${row(1, b.at === 'wait' ? T('Waiting for the course before this one', '等待前一門課程完成') : T('Finding the topics and common misunderstandings', '找出主題與常見誤解'))}</ol>
     ${b.at === 'failed' ? `<p class="note">${esc(b.why())}</p>` : ''}${w ? `<ul class="found">${w.regions.map((g, r) => `<li><b>${h(g.title)}</b> ${esc(placeName(placeOf(w, r)))}</li>`).join('')}</ul>` : ''}</div>
     ${b.at === 'ready' ? btn('enter', T('Enter your world', '進入你的世界'), { i: b.id, id: 'go' }) : b.at === 'failed' ? `<div class="row">${b.again ? btn('retry', T('Try again', '再試一次'), { i: b.id }) : ''}${btn('home', T('Back to the start', '回到首頁'), { cls: 'quiet' })}</div><p class="small">${T('Your text is still here, so you do not need to upload it again.', '你的內容還在，不需要重新上傳。')}</p>`
       : `<p class="small">${T('This can take up to two minutes. You can warm up here, or play another course meanwhile. Keep this tab open.', '最多可能需要兩分鐘。你可以在這裡先暖身，或先玩其他課程，但請不要關閉這個分頁。')}</p><div class="row">${btn('home', T('Do something else', '先做別的事'), { cls: 'second' })}${btn('stop', T('Stop', '停止'), { cls: 'quiet' })}</div>`}</div>${warm()}</section>`;
 };
-V.preparing = () => `<section class="wait making">${backdrop(PLACES[S.here].campus, 'mist')}<div class="card"><h1>${S.warm?.ready ? T('Your lessons are ready', '課程準備好了') : T(`${esc(guideName(S.here))} is preparing your lessons`, `${esc(guideName(S.here))}正在準備課程`)}</h1><p>${h(region().title)}</p>${S.warm?.ready ? btn('gate', T('Start the lessons', '開始上課'), { id: 'go' }) : `<p class="small" role="status">${T('This can take up to a minute.', '最多可能需要一分鐘左右。')}</p>${btn('stop', T('Back to the map', '回到地圖'), { cls: 'quiet' })}`}</div>${warm()}</section>`;
-V.rearming = () => waiting(T('The monster is writing new questions', '怪物正在出新題目'), `<p>${T('They focus on what you missed last time.', '這次會針對你上次答錯的地方。')}</p>`);
+V.preparing = () => `<section class="wait making">${backdrop(PLACES[S.here].campus, 'mist')}<div class="card"><h1>${S.warm?.ready || pace.isDone(S.w + ':' + S.r) ? T('Your lessons are ready', '課程準備好了') : T(`${esc(guideName(S.here))} is preparing your lessons`, `${esc(guideName(S.here))}正在準備課程`)}</h1><p>${h(region().title)}</p>${meter(S.w + ':' + S.r, T('Preparing your lessons', '正在準備課程內容'))}${S.warm?.ready ? btn('gate', T('Start the lessons', '開始上課'), { id: 'go' }) : `<p class="small" role="status">${T('This can take up to a minute.', '最多可能需要一分鐘左右。')}</p>${btn('stop', T('Back to the map', '回到地圖'), { cls: 'quiet' })}`}</div>${warm()}</section>`;
+V.rearming = () => waiting(T('The monster is writing new questions', '怪物正在出新題目'), `<p>${T('They focus on what you missed last time.', '這次會針對你上次答錯的地方。')}</p>${meter('fresh', T('Preparing the questions', '正在準備題目'))}`);
 
 const SAY = { locked: ['In the fog', '還在霧中'], open: ['Ready to learn', '可以學習'], ready: ['Monster waiting', '怪物等著你'], won: ['Cleared', '已完成'], due: ['Fading, time to review', '正在褪色，該複習了'] };
 V.map = () => {

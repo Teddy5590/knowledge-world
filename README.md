@@ -2,7 +2,7 @@
 
 Upload course slides, notes or a past test, and it becomes a campus to explore. Each topic is a place on the three Tzu Chi University campuses. A guide teaches it, and a monster made of a common misunderstanding tests it. English and Traditional Chinese.
 
-Building a course can take up to two minutes. Meanwhile, students can warm up with their own slides and mark what is new to them, play another course, or add more files (up to three at a time).
+Building a course can take up to two minutes. A progress bar shows the percentage: it follows the usual time of each step and reaches 100% only when the course is ready. Meanwhile, students can warm up with their own slides and mark what is new to them, play another course, or add more files (up to three at a time).
 
 **中文簡介：**上傳投影片、筆記或考古題，課程就會變成慈濟大學三個校區的地圖。每個主題是一個地點，嚮導先教三個小觀念，再由一隻「常見誤解」怪物來考驗你。用自己的話說明清楚，霧就會散開。遊戲支援中文與英文。
 
