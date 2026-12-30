@@ -7,6 +7,7 @@ import * as ai from './ai.js';
 import * as store from './store.js';
 import { onSite } from './web.js';
 import * as pace from './progress.js';
+import { icon } from './icons.js';
 import * as R from './rules.js';
 import { sampleWorld, SAMPLE_SECTIONS } from './sample.js';
 
@@ -62,7 +63,7 @@ const trouble = (e) => ({
 // ---------- merit ----------
 function earn(n, why) {
   D.me.learn += n; S.gain += n;
-  D.me.merit = [{ at: Date.now(), n, why }, ...D.me.merit].slice(0, 60);
+  D.me.merit = [{ at: Date.now(), n, why }, ...D.me.merit].slice(0, 200); (D.me.seen ||= {})[n] = 1;
   store.saveMe();
 }
 const thanked = () => { const me = store.myId(); return me ? Object.values(D.thanks).reduce((n, d) => n + Object.values(d.to || {}).filter((a) => a === me).length, 0) : 0; };
@@ -167,6 +168,7 @@ const cards = (secs) => { const good = secs.filter((x) => x.text.length > 40); r
 // ---------- moving around ----------
 function go(view, o = {}) {
   S.view = view; S.sheet = null; if (!o.keep) S.note = null;
+  S.menu = false;                                                // on a phone the menu closes after a choice
   if ('w' in o) S.w = o.w;
   if ('r' in o) S.r = o.r;
   S.simple = null; S.verdict = null; S.campus = null;
@@ -249,13 +251,26 @@ const say = (i, html) => `<div class="say">${guide(i)}<div class="bubble"><b>${e
 const note = () => (S.note ? `<p class="note" role="alert">${esc(S.note())}</p>` : '');
 const back = () => btn('map', T('Back to the map', '回到地圖'), { cls: 'quiet' });
 
+const ibtn = (act, ic, text, o = {}) => btn(act, text, o).replace('>', '>' + icon(ic));
+const abtn = (act, text, o = {}) => btn(act, text, o).replace('</button>', icon('go') + '</button>');
+const LOGO = '<svg viewBox="0 0 40 34" aria-hidden="true"><path fill="var(--deep)" d="M2 20Q16 12 20 2Q24 12 38 20Z"/><path fill="#ffd45e" d="M7 22h26v10H7z"/><path fill="#0f4a44" d="M16 32v-5a4 4 0 0 1 8 0v5z"/></svg>';
+const roomy = matchMedia('(min-width:1001px)');                  // beside the page on a computer, over it on a phone
+const menuOpen = () => (roomy.matches ? D.me.menu !== false : !!S.menu);
+roomy.addEventListener('change', () => { if (!typing()) render(); });
+const latest = () => D.worlds[S.w] || Object.values(D.worlds).sort((a, b) => b.updated - a.updated)[0];
 function header() {
-  const w = S.view !== 'home' && world();
-  return `<header><button type="button" class="brand" data-act="home"><svg viewBox="0 0 40 34" aria-hidden="true"><path fill="#fff" d="M2 20Q16 12 20 2Q24 12 38 20Z"/><path fill="#ffd45e" d="M7 22h26v10H7z"/><path fill="#0f4a44" d="M16 32v-5a4 4 0 0 1 8 0v5z"/></svg><span>${T('Knowledge World', '知識世界')}</span></button>
-  <nav>${w ? btn('sheet', T('Notebook', '筆記本'), { cls: 'nav', i: 'notebook' }) : ''}${btn('sheet', T('Campus', '校園設定'), { cls: 'nav', i: 'campus' })}
-  <button type="button" class="nav merit" data-act="sheet" data-i="merit">${T('Merit', '積分')} <b>${num(merit())}</b></button>
+  const open = menuOpen();
+  return `<header><button type="button" class="burger" id="burger" data-act="menu" aria-expanded="${open}" aria-controls="side" aria-label="${open ? T('Hide menu', '收起選單') : T('Show menu', '打開選單')}">${icon('menu')}</button>
+  <button type="button" class="brand" data-act="home">${LOGO}<span>${T('Knowledge World', '知識世界')}</span></button>
+  <nav><button type="button" class="nav merit" data-act="sheet" data-i="merit">${icon('star')}<span>${T('Merit', '積分')}</span> <b>${num(merit())}</b></button>
   <span class="lang" role="group" aria-label="Language 語言"><button type="button" data-act="lang" data-i="en" aria-pressed="${lang() === 'en'}">EN</button><button type="button" data-act="lang" data-i="zh" aria-pressed="${lang() === 'zh'}">中文</button></span>
   <claude-comment></claude-comment><claude-share></claude-share></nav></header>`;
+}
+function side() {
+  const w = latest(), at = ['home', 'about', 'dash'].includes(S.view) ? S.view : 'map';
+  const item = (act, ic, text, on, i) => `<button type="button" data-act="${act}" ${i ? `data-i="${i}"` : ''} ${on ? 'aria-current="page"' : ''}>${icon(ic)}<span>${esc(text)}</span></button>`;
+  return `<aside id="side" ${menuOpen() ? '' : 'hidden'}><div class="stay"><nav aria-label="${T('Main menu', '主選單')}">${item('home', 'home', T('Home', '首頁'), at === 'home')}${item('dash', 'chart', T('Dashboard', '學習總覽'), at === 'dash')}${w ? item('open', 'map', T('Campus map', '校園地圖'), at === 'map', w.id) : ''}${w ? item('book', 'book', T('Notebook', '筆記本')) : ''}${item('about', 'info', T('About', '關於'), at === 'about')}</nav>
+  <div class="foot">${item('sheet', 'tag', T('Campus names', '校園名稱'), 0, 'campus')}${item('menu', 'hide', T('Hide menu', '收起選單'))}</div></div></aside>`;
 }
 
 // How far something is, in percent. id: a course being built, a place ('world:number') or 'fresh'.
@@ -280,27 +295,60 @@ function buildBar() {
 
 const CREDIT = '<a class="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>';
 const V = {};
+// The picture beside a headline: the campus in an arched window, with a guide and a monster.
+const arch = (c, extra = '') => `<div class="arch"><i class="spots"></i><i class="ring"></i><div class="win"><img src="img/${CAMPUSES[c].id}-sun.webp" alt=""><i class="cloud a"></i><i class="cloud b"></i></div>${extra}</div>`;
+const footer = () => `<footer><div class="wrap"><button type="button" class="brand" data-act="home">${LOGO.replace('var(--deep)', '#fff')}<span>${T('Knowledge World', '知識世界')}</span></button>
+  <p>${T('A student project at Tzu Chi University. Not an official university website.', '慈濟大學學生專題作品，並非學校官方網站。')}</p><p>${T('Campus shapes', '校園外形')} <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></p></div></footer>`;
+const ring = (n, text) => `<div class="pie" style="--n:${Math.round(n * 100)}"><b>${text ?? Math.round(n * 100) + '%'}</b></div>`;
+const cleared = (w) => w.regions.filter((g) => R.progress(g).won).length;
 V.home = () => {
   const list = Object.values(D.worlds).sort((a, b) => b.updated - a.updated), others = sharedList();
-  return `<section class="hero">${backdrop(0, 'lifting')}${CREDIT}
-    <div class="title"><h1>${T('Turn your course files into a campus to explore', '把課程檔案變成可以探索的校園')}</h1></div></section>
-  <section class="start wrap"><div class="drop" id="drop">
-      <h2>${T('Upload slides, notes or a past test', '上傳投影片、筆記或考古題')}</h2>
-      <p>${T('Your file is split into topics. Each one becomes a place on the three Tzu Chi University campuses, with a guide who teaches it and a monster made of a common misunderstanding.', '檔案會分成幾個主題，每個主題變成慈濟大學三個校區裡的一個地點。嚮導會先教你，再由一隻「常見誤解」怪物來考驗你。')}</p>
-      <div class="row"><label class="main file">${T('Choose files', '選擇檔案')}<input type="file" id="file" multiple accept="${files.ACCEPT}"></label>${btn('paste', T('Paste text', '貼上文字'), { cls: 'second' })}</div>
+  const how = [['up', T('Upload', '上傳'), T('Slides, notes or a past test, in Chinese or English.', '投影片、筆記或考古題，中英文都可以。')], ['map', T('Explore', '探索'), T('Each topic becomes a place on three real campuses.', '每個主題變成三個真實校區裡的一個地點。')], ['bulb', T('Learn', '學習'), T('A guide teaches three small ideas before any test.', '嚮導先教三個小觀念，再開始測驗。')], ['shield', T('Win', '挑戰'), T('Beat the monster made of a common misunderstanding.', '打敗由常見誤解變成的怪物。')], ['heart', T('Help', '幫助'), T('Leave a hint for classmates and earn merit.', '留下提示幫助同學，獲得積分。')]];
+  return `<section class="top"><div class="wrap"><div class="words"><h1>${T('Turn your course files into a campus to explore', '把課程檔案變成可以探索的校園')}</h1><p class="lead">${T('Learn with a guide, face the misunderstandings, and clear the fog from three campuses.', '跟著嚮導學習，面對各種誤解，讓三個校區的霧散開。')}</p>
+      <div class="row">${ibtn('sample', 'play', T('Play the sample course', '試玩範例課程'))}${abtn('about', T('See how it teaches', '看看怎麼學習'), { cls: 'ghost' })}</div></div>
+    ${arch(2, `<div class="mini"><img src="img/jieren-sun-small.webp" alt=""></div><div class="peek">${monster(0)}</div><div class="chip">${guide(0)}<span>${T('Three small ideas first. Then the monster.', '先學三個小觀念，再挑戰怪物。')}</span></div>`)}</div></section>
+  <section class="wrap"><div class="drop lift" id="drop"><div><h2>${T('Upload slides, notes or a past test', '上傳投影片、筆記或考古題')}</h2><ul class="kinds"><li>${icon('slides')}PowerPoint</li><li>${icon('page')}PDF, Word</li><li>${icon('test')}${T('Past tests', '考古題')}</li><li>${icon('paste')}${T('Plain text', '純文字')}</li></ul></div>
+      <div class="row"><label class="main file">${icon('up')}${T('Choose files', '選擇檔案')}<input type="file" id="file" multiple accept="${files.ACCEPT}"></label>${ibtn('paste', 'paste', T('Paste text', '貼上文字'), { cls: 'second' })}</div>
       ${S.pasteOpen ? `<div class="paste"><label for="paste">${T('Course text or test questions', '課文或考題')}</label><textarea id="paste" data-form="paste" rows="7">${esc(S.form.paste)}</textarea>${btn('usepaste', T('Build a world from this text', '用這段文字建立世界'))}</div>` : ''}
       <p class="small">${T(`PowerPoint (.pptx), PDF, Word (.docx) or text, up to 5 files, in Chinese or English. The text is read on your device and sent to ${AI()} to build the lessons.`, `支援 PowerPoint（.pptx）、PDF、Word（.docx）與文字檔，最多 5 個，中英文皆可。文字會先在你的裝置上讀取，再送給${AI()}製作課程。`)}${onSite() && ai.ready() ? ` ${T('On this website the AI is the free version of Google Gemini. Google may use what you send to improve its products, so do not upload anything private. Your progress is saved in this browser.', '這個網站使用免費版的 Google Gemini。Google 可能會用你送出的內容來改進產品，所以請不要上傳私人或機密資料。你的進度會存在這個瀏覽器裡。')}` : ''}</p>${note()}
-    </div>
-    <div class="try"><h2>${T('No file ready?', '還沒準備檔案？')}</h2><p>${T('Play a short course on Git and GitHub. It has three places and a final challenge.', '先玩一門 Git 與 GitHub 的短課程，共有三個地點和一個最終挑戰。')}</p>${btn('sample', T('Play the sample course', '試玩範例課程'), { cls: 'second' })}</div></section>
-  ${list.length ? `<section class="wrap"><h2>${T('Your worlds', '你的世界')}</h2><div class="worlds">${list.map((w) => {
-    const n = w.regions.filter((g) => R.progress(g).won).length, sh = isShared(w), sg = S.sharing?.id === w.id;
-    return `<article><h3>${h(w.title)}</h3><p class="small">${esc(w.sample ? T('Sample course', '範例課程') : w.origin ? T('From a classmate', '來自同學') : (w.files || []).map(shown).join(', '))}</p>
-      <div class="bar"><i style="width:${Math.round(R.share(w) * 100)}%"></i></div><p class="small">${T(`${n} of ${w.regions.length} places cleared`, `已完成 ${n} / ${w.regions.length} 個地點`)}</p>
-      <div class="row">${btn('open', n ? T('Continue', '繼續') : T('Enter', '進入'), { i: w.id })}
-      ${!w.sample && !w.origin && store.online() ? (sg ? `<span class="small">${T(`Preparing place ${S.sharing.r + 1} of ${S.sharing.n}…`, `正在準備第 ${S.sharing.r + 1} / ${S.sharing.n} 個地點…`)}</span>` : btn('share', sh ? T('Stop sharing', '停止分享') : T('Share with classmates', '分享給同學'), { cls: 'quiet', i: w.id, off: !!S.sharing })) : ''}
-      ${S.sure === w.id ? btn('delete', T('Yes, delete it', '確定刪除'), { cls: 'quiet warn', i: w.id }) + btn('keep', T('Keep it', '保留'), { cls: 'quiet' }) : btn('sure', T('Delete', '刪除'), { cls: 'quiet', i: w.id })}</div></article>`;
+</div></section>
+  <section class="wrap"><h2>${T('How it works', '怎麼玩')}</h2><ol class="path">${how.map(([ic, a, b]) => `<li>${icon(ic)}<h3>${a}</h3><p>${b}</p></li>`).join('')}</ol></section>
+  ${list.length ? `<section class="wrap"><h2>${T('Your worlds', '你的世界')}</h2><div class="worlds">${list.map((w, k) => {
+    const n = cleared(w), sh = isShared(w), sg = S.sharing?.id === w.id;
+    return `<article><img src="img/${CAMPUSES[k % 3].id}-sun.webp" alt="" loading="lazy">${ring(R.share(w))}<div><h3>${h(w.title)}</h3><p class="small">${esc(w.sample ? T('Sample course', '範例課程') : w.origin ? T('From a classmate', '來自同學') : (w.files || []).map(shown).join(', '))}</p>
+      <p class="count">${icon('flag')}${T(`${n} of ${w.regions.length} places cleared`, `已完成 ${n} / ${w.regions.length} 個地點`)}</p>
+      <div class="row">${S.sure === w.id ? btn('delete', T('Yes, delete it', '確定刪除'), { cls: 'second warn', i: w.id }) + btn('keep', T('Keep it', '保留'), { cls: 'quiet' }) : `${abtn('open', n ? T('Continue', '繼續') : T('Enter', '進入'), { i: w.id })}
+      ${!w.sample && !w.origin && store.online() ? (sg ? `<span class="small">${T(`Preparing place ${S.sharing.r + 1} of ${S.sharing.n}…`, `正在準備第 ${S.sharing.r + 1} / ${S.sharing.n} 個地點…`)}</span>` : btn('share', sh ? T('Stop sharing', '停止分享') : T('Share', '分享'), { cls: 'quiet', i: w.id, off: !!S.sharing })) : ''}
+      <button type="button" class="bin" data-act="sure" data-i="${esc(w.id)}" aria-label="${T('Delete', '刪除')}" title="${T('Delete', '刪除')}">${icon('bin')}</button>`}</div></div></article>`;
   }).join('')}</div>${store.online() ? `<p class="small">${onSite() ? T('Sharing shows the lessons and questions to everyone who opens this website, never your uploaded file. Share only material you are allowed to share.', '分享後，打開這個網站的人都會看到課程和題目，但看不到你上傳的檔案。請只分享你有權分享的內容。') : T('Sharing shows classmates the lessons and questions, never your uploaded file. Share only material you are allowed to share.', '分享後，同學會看到課程和題目，但看不到你上傳的檔案。請只分享你有權分享的內容。')}</p>` : ''}</section>` : ''}
-  ${others.length ? `<section class="wrap"><h2>${T('Shared by classmates', '同學分享的世界')}</h2><div class="worlds">${others.map((o, i) => `<article><h3>${h(o.w.title)}</h3><p class="small">${esc(o.name || T('A classmate', '一位同學'))}</p><div class="row">${btn('copy', T('Play this world', '玩這個世界'), { i })}</div></article>`).join('')}</div></section>` : ''}`;
+  ${others.length ? `<section class="wrap"><h2>${T('Shared by classmates', '同學分享的世界')}</h2><div class="worlds">${others.map((o, i) => `<article><img src="img/${CAMPUSES[(i + 1) % 3].id}-sun.webp" alt="" loading="lazy"><div><h3>${h(o.w.title)}</h3><p class="count">${icon('heart')}${esc(o.name || T('A classmate', '一位同學'))}</p><div class="row">${ibtn('copy', 'play', T('Play this world', '玩這個世界'), { i })}</div></div></article>`).join('')}</div></section>` : ''}
+  <section class="night"><div class="wrap"><div><h2>${T('Meet the misunderstandings', '認識這些誤解')}</h2><p>${T('Every monster is a wrong belief that students really have. Clear explanations make them disappear.', '每隻怪物都是同學真的會有的錯誤想法。解釋得越清楚，它們就消失得越快。')}</p>${abtn('about', T('See how a place teaches you', '看看每個地點怎麼教你'), { cls: 'ghost' })}</div><div class="gang">${[3, 1, 5, 4].map((n) => monster(n)).join('')}</div></div></section>
+  <section class="wrap"><h2>${T('Three campuses, one route', '三個校區，一條路線')}</h2><div class="trio">${CAMPUSES.map((c, i) => `<figure><img src="img/${c.id}-sun.webp" alt="" loading="lazy"><figcaption>${icon('map')}<b>${esc(T(c.en, c.zh))}</b>${PLACES.filter((p) => p.campus === i).map((p) => esc(placeName(PLACES.indexOf(p)))).join(T(', ', '、'))}</figcaption></figure>`).join('')}</div></section>`;
+};
+V.about = () => {
+  const steps = [['bulb', T('Learn three small ideas', '學會三個小觀念'), T('A guide explains each idea with an example from daily life. You can ask for another explanation, or see the slide it came from.', '嚮導用生活中的例子說明每個觀念。你可以請他換個方式說，也可以看看它來自哪張投影片。')], ['lock', T('Answer without a hint', '不靠提示答對'), T('The monster stays locked until you can answer a question on every idea by yourself.', '每個觀念都能自己答對一題，才能挑戰怪物。')], ['talk', T('Explain it in your own words', '用自己的話說明'), T('To win, you say why the wrong belief is wrong. This is the step that makes it stay in your mind.', '想要獲勝，就要說明錯誤想法錯在哪裡。這一步最能幫助你記住。')], ['clock', T('Come back before it fades', '在褪色前回來複習'), T('Places fade after 1, 3, 7, 14 and 30 days. Three questions bring them back.', '地點會在 1、3、7、14、30 天後褪色，答對三題就能恢復。')]];
+  const gain = [['bulb', R.MERIT.check, T('Learn an idea', '學會一個觀念')], ['flag', R.MERIT.boss, T('Clear a place', '完成一個地點')], ['talk', R.MERIT.clear, T('Explain it clearly', '清楚說明')], ['heart', R.MERIT.helped, T('Help a classmate', '幫助同學')], ['star', R.MERIT.final, T('Win the final challenge', '贏得最終挑戰')]];
+  return `<section class="wrap split">${arch(1, `<div class="peek low">${guide(2)}</div>`)}<div><h1>${T('A campus where understanding clears the fog', '用理解讓霧散開的校園')}</h1><p class="lead">${T('Knowledge World turns any course into a place you can walk through. It was made for students who have slides, but need a reason to open them again.', '知識世界把任何課程變成可以走進去的地方，獻給手上有投影片、卻需要一個理由再打開它的同學。')}</p>
+    <ul class="ticks"><li>${icon('book')}${T('Teaches before it tests', '先教再考')}</li><li>${icon('talk')}${T('Chinese and English, side by side', '中文與英文隨時切換')}</li><li>${icon('shield')}${T('Classmates never see your files', '同學看不到你的檔案')}</li></ul></div></section>
+  <section class="green"><div class="wrap"><h2>${T('How a place teaches you', '每個地點怎麼教你')}</h2><ol class="four">${steps.map(([ic, a, b]) => `<li>${icon(ic)}<h3>${a}</h3><p>${b}</p></li>`).join('')}</ol></div></section>
+  <section class="wrap"><h2>${T('Your guides', '你的嚮導')}</h2><div class="faces">${PLACES.slice(0, 6).map((p, i) => `<figure>${guide(i)}<figcaption><b>${esc(guideName(i))}</b>${esc(placeName(i))}</figcaption></figure>`).join('')}</div></section>
+  <section class="wrap"><h2>${T('How you earn merit', '如何獲得積分')}</h2><ul class="earns">${gain.map(([ic, n, a]) => `<li>${icon(ic)}<b>+${n}</b>${a}</li>`).join('')}</ul></section>`;
+};
+V.dash = () => {
+  const list = Object.values(D.worlds).sort((a, b) => b.updated - a.updated), all = list.flatMap((w) => w.regions.map((g, r) => ({ w, g, r, p: R.progress(g), st: R.status(w, r, now()) })));
+  const ideas = all.reduce((n, x) => n + x.p.know.filter((k) => k >= 2).length, 0), won = all.filter((x) => x.p.won).length, due = all.filter((x) => x.st === 'due'), soon = all.filter((x) => x.st === 'won').map((x) => ({ ...x, left: Math.max(1, Math.ceil((x.p.last - now()) / 864e5 + R.REVIEW_DAYS[Math.min(x.p.level, 4)])) })).sort((a, b) => a.left - b.left).slice(0, Math.max(0, 3 - due.length));
+  const tiles = [['star', num(merit()), T('Merit', '積分')], ['bulb', ideas, T('Ideas learned', '學會的觀念')], ['flag', won, T('Places cleared', '完成的地點')], ['heart', thanked(), T('Classmates helped', '幫助過的同學')]];
+  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(Date.now() - (6 - i) * 864e5); return { d, n: D.me.merit.filter((m) => new Date(m.at).toDateString() === d.toDateString()).reduce((a, m) => a + m.n, 0) }; }), max = Math.max(1, ...days.map((x) => x.n));
+  const w = latest(), next = w && w.regions.findIndex((_, r) => ['due', 'open', 'ready'].includes(R.status(w, r, now()))), at = w ? placeOf(w, next < 0 ? 'final' : next) : 0;
+  const did = (n) => !!D.me.seen?.[n] || D.me.merit.some((m) => m.n === n);
+  const badge = [['flag', T('First place', '第一個地點'), won > 0], ['bulb', T('Ten ideas', '十個觀念'), ideas >= 10], ['talk', T('Clear explainer', '說明高手'), did(R.MERIT.clear)], ['clock', T('On time', '準時複習'), did(R.MERIT.review)], ['heart', T('Helper', '熱心助人'), thanked() > 0], ['star', T('Whole campus', '全校完成'), list.some((x) => x.finalWon)]];
+  return `<div class="wrap dash"><div class="hello">${guide(0)}<h1>${D.me.player ? T(`Welcome back, ${esc(D.me.player)}`, `${esc(D.me.player)}，歡迎回來`) : T('Welcome back', '歡迎回來')}</h1>${ibtn('add', 'up', T('Add a course', '新增課程'), { cls: 'second' })}</div>
+  <ul class="tiles">${tiles.map(([ic, n, a]) => `<li>${icon(ic)}<b>${n}</b><span>${a}</span></li>`).join('')}</ul>
+  <div class="cols">${w ? `<section class="cont"><img src="img/${CAMPUSES[PLACES[at].campus].id}-sun.webp" alt=""><div>${ring(R.share(w))}<div><p>${next < 0 && w.finalWon ? T('You finished this course', '你已完成這門課程') : T('Next stop: ', '下一站：') + esc(placeName(at))}</p><h2>${h(w.title)}</h2>${abtn('open', T('Continue', '繼續'), { i: w.id })}</div></div></section>` : `<section class="box"><h2>${T('No courses yet', '還沒有課程')}</h2><p>${T('Add slides or notes, or start with the sample course. Your progress will appear here.', '加入投影片或筆記，或先試玩範例課程。你的進度會顯示在這裡。')}</p>${ibtn('sample', 'play', T('Play the sample course', '試玩範例課程'))}</section>`}
+    <section class="box"><h2>${T('Merit from learning this week', '本週學習積分')}</h2><div class="week" role="img" aria-label="${days.map((x) => x.n).join(', ')}">${days.map((x) => `<div><b>${x.n || ''}</b><i style="height:${Math.round((x.n / max) * 100)}%"></i><span>${x.d.toLocaleDateString(lang() === 'zh' ? 'zh-TW' : 'en', { weekday: 'short' }).replace('週', '')}</span></div>`).join('')}</div></section></div>
+  <div class="cols">${!w ? '' : `<section class="box"><h2>${T('Your courses', '你的課程')}</h2><ul class="lines">${list.map((x) => `<li><span><b>${h(x.title)}</b>${T(`${cleared(x)} of ${x.regions.length} places`, `${cleared(x)} / ${x.regions.length} 個地點`)}</span><span class="pins">${x.regions.map((_, r) => `<i class="${R.status(x, r, now())}">${icon(R.status(x, r, now()) === 'locked' ? 'lock' : 'flag')}</i>`).join('')}<i class="${R.status(x, 'final', now())}">${icon('star')}</i></span></li>`).join('')}</ul></section>`}
+    <section class="box"><h2>${T('Time to review', '複習時間')}</h2>${due.length + soon.length ? `<ul class="lines">${due.map((x) => `<li>${icon('clock')}<span><b>${h(x.g.title)}</b>${esc(placeName(placeOf(x.w, x.r)))}</span>${btn('due', T('Review', '複習'), { cls: 'second', i: x.w.id + '|' + x.r })}</li>`).join('')}${soon.map((x) => `<li class="soon">${icon('clock')}<span><b>${h(x.g.title)}</b>${esc(placeName(placeOf(x.w, x.r)))}</span><em>${x.left < 2 ? T('tomorrow', '明天') : T(`in ${x.left} days`, `${x.left} 天後`)}</em></li>`).join('')}</ul>` : `<p>${T('Places you clear come back here when it is time to review them.', '你完成的地點，到了該複習的時候會出現在這裡。')}</p>`}</section></div>
+  <section class="box"><h2>${T('Badges', '徽章')}</h2><ul class="badges">${badge.map(([ic, a, on]) => `<li class="${on ? 'on' : ''}"><i>${icon(ic)}</i>${a}</li>`).join('')}</ul></section></div>`;
 };
 
 const waiting = (title, lines, stop = true) => `<section class="wait">${backdrop(S.here >= 0 && S.view !== 'making' ? PLACES[S.here].campus : 0, 'mist')}<div class="card" role="status"><h1>${esc(title)}</h1>${lines}${stop ? btn('stop', T('Stop', '停止'), { cls: 'quiet' }) : ''}</div></section>`;
@@ -442,8 +490,8 @@ let drawn = '';
 function render(moved) {
   const box = document.getElementById('mapbox'), left = box?.scrollLeft, dlg = document.querySelector('dialog'), top = dlg?.scrollTop, focus = document.activeElement?.id;
   document.documentElement.lang = lang() === 'zh' ? 'zh-Hant' : 'en';
-  if (!['home', 'making'].includes(S.view) && !world()) S.view = 'home';
-  root.innerHTML = `${header()}${buildBar()}<main class="v-${S.view}">${V[S.view]()}</main>${S.sheet ? `<dialog aria-label="${esc(T('Details', '詳細內容'))}">${btn('close', T('Close', '關閉'), { cls: 'quiet x' })}${X[S.sheet.name]()}</dialog>` : ''}`;
+  if (!['home', 'making', 'about', 'dash'].includes(S.view) && !world()) S.view = 'home';
+  root.innerHTML = `${header()}<div class="shell ${menuOpen() ? '' : 'wide'}">${side()}${S.menu && !roomy.matches ? '<div class="shade" data-act="menu"></div>' : ''}<div class="page">${buildBar()}<main class="v-${S.view}">${V[S.view]()}</main>${['home', 'about', 'dash'].includes(S.view) ? footer() : ''}</div></div>${S.sheet ? `<dialog aria-label="${esc(T('Details', '詳細內容'))}">${btn('close', T('Close', '關閉'), { cls: 'quiet x' })}${X[S.sheet.name]()}</dialog>` : ''}`;
   const d = root.querySelector('dialog');
   if (d) { d.showModal(); d.scrollTop = top || 0; d.addEventListener('cancel', (e) => { e.preventDefault(); S.sheet = null; render(); }); }
   const map = document.getElementById('mapbox');
@@ -462,8 +510,14 @@ function render(moved) {
   if (!d) (moved ? document.getElementById('q') || document.getElementById('go') : focus && document.getElementById(focus))?.focus?.({ preventScroll: true });
 }
 
+// Leaving stops what the student was waiting for, but not a course that is being shared.
+const leave = (view) => { if (!S.sharing) job?.ctl.abort(); go(view); };
 const A = {
-  home: () => { job?.ctl.abort(); go('home'); },
+  home: () => leave('home'), about: () => leave('about'), dash: () => leave('dash'),
+  menu: () => { if (roomy.matches) { D.me.menu = !menuOpen(); store.saveMe(); } else S.menu = !S.menu; render(); document.getElementById('burger').focus({ preventScroll: true }); },
+  book: () => { S.w = latest().id; A.sheet('notebook'); },
+  add: () => { A.home(); document.getElementById('drop').scrollIntoView({ block: 'center' }); },
+  due: (i) => { const k = i.lastIndexOf('|'); S.w = i.slice(0, k); visit(+i.slice(k + 1)); },
   map: () => go('map'), campus: (i) => { S.campus = +i; document.getElementById('mapbox')?.removeAttribute('id'); render(); document.querySelector(`.camps [data-i="${i}"]`)?.focus({ preventScroll: true }); }, gate: () => go('gate'),
   lang: (i) => {
     D.me.lang = i; store.saveMe(); render();
@@ -522,7 +576,7 @@ const A = {
   },
   rewrite: () => { S.verdict = null; render(); document.getElementById('answer')?.focus(); },
   win: (n) => win(+n),
-  sheet: (i) => { S.sheet = { name: i }; render(); }, source: (i) => { S.sheet = { name: 'source', id: +i }; render(); },
+  sheet: (i) => { S.menu = false; S.sheet = { name: i }; render(); }, source: (i) => { S.sheet = { name: 'source', id: +i }; render(); },
   close: () => { S.sheet = null; render(); },
   day: () => { D.me.days = (D.me.days || 0) + 1; store.saveMe(); render(); },
   hint: () => {
@@ -539,6 +593,7 @@ function needAi() {
 }
 
 root.addEventListener('click', (e) => { const x = e.target.closest('[data-act]'); if (x && !x.disabled) A[x.dataset.act]?.(x.dataset.i); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.menu && !S.sheet && !roomy.matches) A.menu(); });
 root.addEventListener('keydown', (e) => { const x = e.target.closest?.('g[data-act]'); if (x && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); A[x.dataset.act](x.dataset.i); } });
 root.addEventListener('input', (e) => {
   const d = e.target.dataset;

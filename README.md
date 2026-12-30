@@ -4,7 +4,15 @@ Upload course slides, notes or a past test, and it becomes a campus to explore. 
 
 Building a course can take up to two minutes. A progress bar shows the percentage: it follows the usual time of each step and reaches 100% only when the course is ready. Meanwhile, students can warm up with their own slides and mark what is new to them, play another course, or add more files (up to three at a time).
 
-**中文簡介：**上傳投影片、筆記或考古題，課程就會變成慈濟大學三個校區的地圖。每個主題是一個地點，嚮導先教三個小觀念，再由一隻「常見誤解」怪物來考驗你。用自己的話說明清楚，霧就會散開。遊戲支援中文與英文。
+The menu on the left opens the pages, and the button with three lines hides or shows it:
+
+- **Home**: upload files, see how the game works, continue a course.
+- **Dashboard**: merit, ideas learned, the week in a chart, places to review, badges.
+- **Campus map**: the three campuses of the current course.
+- **Notebook**: every idea met so far, with the slide it came from.
+- **About**: how a place teaches, the guides, and how merit is earned.
+
+**中文簡介：**上傳投影片、筆記或考古題，課程就會變成慈濟大學三個校區的地圖。每個主題是一個地點，嚮導先教三個小觀念，再由一隻「常見誤解」怪物來考驗你。用自己的話說明清楚，霧就會散開。左側選單有首頁、學習總覽、校園地圖、筆記本與關於，按左上角的三條線可以收起或打開。遊戲支援中文與英文。
 
 ## How it works
 
@@ -18,7 +26,7 @@ Building a course can take up to two minutes. A progress bar shows the percentag
 
 | To change | File |
 | --- | --- |
-| Place names, guides, name tags on the map | `js/places.js`, or "Campus" in the game |
+| Place names, guides, name tags on the map | `js/places.js`, or "Campus names" in the menu |
 | The map pictures | `img/`, made by the scripts in `map-source/` |
 | How the map lights up | `js/map.js` |
 | How the AI teaches and asks questions | `js/prompts.js` (after a change, update the server too) |
@@ -26,6 +34,8 @@ Building a course can take up to two minutes. A progress bar shows the percentag
 | Merit, number of hits, review days | `js/rules.js` |
 | The sample course | `js/sample.js` |
 | Guides and monsters | `js/art.js` |
+| Icons | `js/icons.js` |
+| Pages and the menu (Home, Dashboard, About) | `js/main.js` |
 | Colours and type | `style.css` |
 
 ## Put it online with GitHub Pages
