@@ -6,7 +6,7 @@
 export const CAMPUSES = [
   { id: 'jianguo', en: 'Jianguo Campus', zh: '建國校區' },
   { id: 'jieren', en: 'Jieren Campus', zh: '介仁校區' },
-  { id: 'main', en: 'Main Campus', zh: '校本部' },
+  { id: 'main', en: 'Main Campus', zh: '中央校區' },
 ];
 
 // sign: where the name tag stands in the picture, as [across, down] between 0 and 1. near: the same on a small screen. The real position of each place is in view.js.
